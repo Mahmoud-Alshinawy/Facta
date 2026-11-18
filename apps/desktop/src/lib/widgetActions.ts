@@ -35,8 +35,23 @@ function writeAction(
 ) {
   if (a.type === "toggle_goal") {
     if (typeof a.goal_id !== "string") throw new Error("Invalid goal action");
+    const today = keyOf(now);
+    let date = today;
+    if ("date" in a) {
+      if (
+        typeof a.date !== "string" ||
+        !Number.isFinite(dayIndex(a.date)) ||
+        a.date > today
+      )
+        throw new Error(
+          "Goal ticks need a valid date that is not in the future.",
+        );
+      if (dayIndex(today) - dayIndex(a.date) > 7)
+        throw new Error("This goal tick is more than 7 days old.");
+      date = a.date;
+    }
     const goal = engine.goals.get(a.goal_id);
-    if (goal) engine.goals.upsert({ ...goal, ...toggledOn(goal, keyOf(now)) });
+    if (goal) engine.goals.upsert({ ...goal, ...toggledOn(goal, date) });
   } else if (a.type === "quick_note") {
     if (!text(a.text, 500) || !a.text.trim())
       throw new Error("A quick note needs 1–500 characters.");

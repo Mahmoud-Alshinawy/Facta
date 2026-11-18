@@ -290,3 +290,93 @@ it("accepts the previously acknowledged text prefix while another autosave is be
   );
   e.dispose();
 });
+
+it("applies a widget tick made at 23:59 to its captured day after midnight", async () => {
+  const e = engine();
+  try {
+    const goal = e.goals.upsert(
+      makeGoal({ date: "2026-10-01", repeat: "daily" }),
+    );
+    const a = action({
+      type: "toggle_goal",
+      goal_id: goal.id,
+      date: "2026-10-23",
+    });
+    const applied = new Date("2026-10-24T00:05:00+03:00");
+    expect(await applyWidgetAction(e, a, applied)).toEqual({ id: a.id });
+    expect(e.goals.get(goal.id)?.completedDates).toEqual(["2026-10-23"]);
+    await applyWidgetAction(e, a, applied);
+    expect(e.goals.get(goal.id)?.completedDates).toEqual(["2026-10-23"]);
+  } finally {
+    e.dispose();
+  }
+});
+
+it("keeps legacy undated widget ticks on the local apply day", async () => {
+  const e = engine();
+  try {
+    const goal = e.goals.upsert(
+      makeGoal({ date: "2026-10-01", repeat: "daily" }),
+    );
+    await applyWidgetAction(
+      e,
+      action({ type: "toggle_goal", goal_id: goal.id }),
+      new Date("2026-10-24T00:05:00+03:00"),
+    );
+    expect(e.goals.get(goal.id)?.completedDates).toEqual(["2026-10-24"]);
+  } finally {
+    e.dispose();
+  }
+});
+
+it.each([
+  "2026-10-25",
+  "2026-10-16",
+  "invalid",
+  "2026-02-30",
+  "2026-2-03",
+  null,
+  123,
+  undefined,
+])(
+  "rejects an invalid, future or stale widget goal date (%s)",
+  async (date) => {
+    const e = engine();
+    try {
+      const goal = e.goals.upsert(
+        makeGoal({ date: "2026-10-01", repeat: "daily" }),
+      );
+      const a = action({ type: "toggle_goal", goal_id: goal.id, date });
+      const result = await applyWidgetAction(
+        e,
+        a,
+        new Date("2026-10-24T00:05:00+03:00"),
+      );
+      expect(result?.error).toBeTruthy();
+      expect(e.goals.get(goal.id)?.completedDates).toEqual([]);
+      expect(widgetReceipts(e)).toContainEqual(result);
+    } finally {
+      e.dispose();
+    }
+  },
+);
+
+it("accepts a widget tick exactly seven calendar days old", async () => {
+  const e = engine();
+  try {
+    const goal = e.goals.upsert(
+      makeGoal({ date: "2026-10-01", repeat: "daily" }),
+    );
+    const a = action({
+      type: "toggle_goal",
+      goal_id: goal.id,
+      date: "2026-10-17",
+    });
+    expect(
+      await applyWidgetAction(e, a, new Date("2026-10-24T00:05:00+03:00")),
+    ).toEqual({ id: a.id });
+    expect(e.goals.get(goal.id)?.completedDates).toEqual(["2026-10-17"]);
+  } finally {
+    e.dispose();
+  }
+});

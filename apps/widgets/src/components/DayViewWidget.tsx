@@ -20,9 +20,8 @@ const EVENT_COLORS: Record<string, string> = {
   pink: "var(--event-pink)",
 };
 
-function toggledToday(g: WidgetGoal): WidgetGoal {
+function toggledToday(g: WidgetGoal, today = localDay()): WidgetGoal {
   if ((g.repeat ?? "none") === "none") return { ...g, completed: !g.completed };
-  const today = localDay();
   const dates = g.completedDates ?? [];
   return { ...g, completedDates: dates.includes(today) ? dates.filter((d) => d !== today) : [...dates, today] };
 }
@@ -79,12 +78,14 @@ export default function DayViewWidget({ theme, translucent }: { theme: string; t
   const toggle = useCallback(async (id: string) => {
     const goal = goalsRef.current.find((g) => g.id === id);
     if (!goal) return;
-    const next = toggledToday(goal);
-    pending.current.set(id, { expected: isDoneToday(next), until: Date.now() + PENDING_TTL_MS });
+    const captured = new Date();
+    const date = localDay(captured);
+    const next = toggledToday(goal, date);
+    pending.current.set(id, { expected: isDoneToday(next, captured), until: Date.now() + PENDING_TTL_MS });
     commitGoals(goalsRef.current.map((g) => (g.id === id ? next : g)));
     try {
       const { invoke } = await import("@tauri-apps/api/core");
-      await invoke("write_action", { actionJson: JSON.stringify({ type: "toggle_goal", goal_id: id, ...(ownerRef.current ? {user_id:ownerRef.current} : {}), id: crypto.randomUUID() }) });
+      await invoke("write_action", { actionJson: JSON.stringify({ type: "toggle_goal", goal_id: id, date, ...(ownerRef.current ? {user_id:ownerRef.current} : {}), id: crypto.randomUUID() }) });
     } catch (e) {
       console.error("[DayWidget] write_action failed:", e);
     }

@@ -37,16 +37,14 @@ function isActiveToday(g: Goal): boolean {
   return false;
 }
 
-function isDoneToday(g: Goal): boolean {
-  const today = localToday();
+function isDoneToday(g: Goal, today = localToday()): boolean {
   if (g.completed) return true;
   const dates = g.completedDates || g.completed_dates || [];
   if (Array.isArray(dates) && dates.includes(today)) return true;
   return false;
 }
 
-function toggleDoneToday(g: Goal): Goal {
-  const today = localToday();
+function toggleDoneToday(g: Goal, today = localToday()): Goal {
   const repeat = g.repeat || (g.repeatDays ? "custom" : "none") || "none";
 
   if (repeat === "none") {
@@ -108,8 +106,9 @@ export default function TaskWidget() {
   const handleToggle = useCallback(async (goalId: string) => {
     const goal = goalsRef.current.find((g) => g.id === goalId);
     if (!goal) return;
-    const toggled = toggleDoneToday(goal);
-    pending.current.set(goalId, { expected: isDoneToday(toggled), until: Date.now() + PENDING_TTL_MS });
+    const date = localToday();
+    const toggled = toggleDoneToday(goal, date);
+    pending.current.set(goalId, { expected: isDoneToday(toggled, date), until: Date.now() + PENDING_TTL_MS });
     commit(goalsRef.current.map((g) => (g.id === goalId ? toggled : g)));
 
     try {
@@ -118,6 +117,7 @@ export default function TaskWidget() {
         actionJson: JSON.stringify({
           type: "toggle_goal",
           goal_id: goalId,
+          date,
           ...(ownerRef.current ? {user_id:ownerRef.current} : {}),
           id: crypto.randomUUID(),
         }),
@@ -126,7 +126,7 @@ export default function TaskWidget() {
   }, [commit]);
 
   const todayGoals = goals.filter(isActiveToday);
-  const doneCount = todayGoals.filter(isDoneToday).length;
+  const doneCount = todayGoals.filter((goal) => isDoneToday(goal)).length;
 
   if (loading) return <div className="widget-muted text-sm">Loading...</div>;
 
