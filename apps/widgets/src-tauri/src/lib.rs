@@ -830,8 +830,22 @@ fn report_widget_run<E: std::fmt::Display>(result: Result<(), E>, report: impl F
     }
 }
 
+#[cfg(target_os = "linux")]
+fn configure_linux_webview() {
+    // Match Facta's workaround for incompatible WebKitGTK graphics stacks.
+    // Preserve user choices, including an explicitly empty value.
+    if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
+        std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
+    }
+    if std::env::var_os("WEBKIT_DISABLE_COMPOSITING_MODE").is_none() {
+        std::env::set_var("WEBKIT_DISABLE_COMPOSITING_MODE", "1");
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(target_os = "linux")]
+    configure_linux_webview();
     // Keep the mutex handle (Windows) or file lock (Linux/macOS) until exit.
     #[cfg(windows)]
     let instance = single_instance::acquire("Local\\app.facta.widgets.single-instance");

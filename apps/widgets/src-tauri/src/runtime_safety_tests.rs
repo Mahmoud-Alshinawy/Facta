@@ -92,3 +92,49 @@ fn position_save_waits_for_the_pointer_to_be_released() {
     drop(sender);
     worker.join().unwrap();
 }
+
+
+#[cfg(target_os = "linux")]
+mod linux_webview {
+    const CHILD: &str = "FACTA_WIDGETS_WEBVIEW_TEST_CHILD";
+
+    fn run_child(test: &str, existing: bool) {
+        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        command
+            .arg("--exact")
+            .arg(format!("runtime_safety_tests::linux_webview::{test}"))
+            .env(CHILD, test)
+            .env_remove("WEBKIT_DISABLE_DMABUF_RENDERER")
+            .env_remove("WEBKIT_DISABLE_COMPOSITING_MODE");
+        if existing {
+            command.env("WEBKIT_DISABLE_DMABUF_RENDERER", "0")
+                .env("WEBKIT_DISABLE_COMPOSITING_MODE", "");
+        }
+        let output = command.output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed; 0 failed"),
+            "Child must run exactly the requested test: {}", String::from_utf8_lossy(&output.stdout));
+    }
+
+    #[test]
+    fn respects_existing_values() {
+        if std::env::var(CHILD).as_deref() != Ok("respects_existing_values") {
+            run_child("respects_existing_values", true);
+            return;
+        }
+        super::super::configure_linux_webview();
+        assert_eq!(std::env::var("WEBKIT_DISABLE_DMABUF_RENDERER").unwrap(), "0");
+        assert_eq!(std::env::var("WEBKIT_DISABLE_COMPOSITING_MODE").unwrap(), "");
+    }
+
+    #[test]
+    fn defaults_unset_values() {
+        if std::env::var(CHILD).as_deref() != Ok("defaults_unset_values") {
+            run_child("defaults_unset_values", false);
+            return;
+        }
+        super::super::configure_linux_webview();
+        assert_eq!(std::env::var("WEBKIT_DISABLE_DMABUF_RENDERER").unwrap(), "1");
+        assert_eq!(std::env::var("WEBKIT_DISABLE_COMPOSITING_MODE").unwrap(), "1");
+    }
+}
