@@ -359,16 +359,91 @@ async fn launch_widget_app_now() -> Result<(), String> {
     };
 
     #[cfg(any(target_os = "windows", target_os = "linux"))]
-    for path in possible_paths {
+    return spawn_first_existing(possible_paths);
+
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    Err(WIDGETS_NOT_FOUND.to_string())
+}
+
+const WIDGETS_NOT_FOUND: &str = "Facta Widgets app not found. Please install it first.";
+
+/// Start the first candidate that exists; candidates are in priority order.
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+fn spawn_first_existing(candidates: Vec<std::path::PathBuf>) -> Result<(), String> {
+    for path in candidates {
         if path.exists() {
-            match std::process::Command::new(&path).spawn() {
-                Ok(_) => return Ok(()),
-                Err(e) => return Err(format!("Found widget app at {:?} but failed to launch: {}", path, e)),
-            }
+            return match std::process::Command::new(&path).spawn() {
+                Ok(_) => Ok(()),
+                Err(e) => Err(format!("Found widget app at {:?} but failed to launch: {}", path, e)),
+            };
         }
     }
-    
-    Err("Facta Widgets app not found. Please install it first.".to_string())
+    Err(WIDGETS_NOT_FOUND.to_string())
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod spawn_widgets_tests {
+    use super::{spawn_first_existing, widget_launch::linux_candidates, WIDGETS_NOT_FOUND};
+    use std::io::{ErrorKind, Write};
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::{Duration, Instant};
+
+    /// Only the test temp directory, never the owner's widget data.
+    fn temp_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("facta-spawn-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn starts_the_widgets_found_in_the_folder_facta_runs_from() {
+        let dir = temp_dir("found");
+        let marker = dir.join("started");
+        let stub = dir.join("facta-widgets");
+        {
+            // Write and close the stub before it is made executable and run.
+            let mut file = std::fs::File::create(&stub).unwrap();
+            file.write_all(format!("#!/bin/sh\necho started > '{}'\n", marker.display()).as_bytes()).unwrap();
+            file.sync_all().unwrap();
+        }
+        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let candidates = linux_candidates(false, Some(&dir), None);
+        assert_eq!(candidates.first(), Some(&stub));
+        // Test-only retry: another test thread forking while the stub was
+        // open for writing can leave it briefly "Text file busy" (ETXTBSY).
+        let busy = std::io::Error::from_raw_os_error(26);
+        assert_eq!(busy.kind(), ErrorKind::ExecutableFileBusy);
+        let busy = busy.to_string();
+        let mut result = spawn_first_existing(candidates.clone());
+        for _ in 1..5 {
+            match &result {
+                Err(error) if error.ends_with(&busy) => {
+                    std::thread::sleep(Duration::from_millis(50));
+                    result = spawn_first_existing(candidates.clone());
+                }
+                _ => break,
+            }
+        }
+        result.unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !marker.exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let started = marker.exists();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(started, "the stub widgets app did not run");
+    }
+
+    #[test]
+    fn reports_not_found_when_no_candidate_exists() {
+        let dir = temp_dir("missing");
+        let result = spawn_first_existing(vec![dir.join("facta-widgets"), dir.join("other")]);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(result, Err(WIDGETS_NOT_FOUND.to_string()));
+    }
 }
 
 #[tauri::command]

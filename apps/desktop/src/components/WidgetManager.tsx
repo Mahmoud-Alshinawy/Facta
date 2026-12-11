@@ -13,6 +13,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { exportWidgetsNow } from "@/lib/widgetExportBus";
+import { launchWidgetApp } from "@/lib/widgetLaunch";
 import { THEMES } from "@/lib/theme";
 import { useTheme } from "@/hooks/useTheme";
 import { useSharedGoals } from "@/hooks/useSharedGoals";
@@ -165,8 +166,7 @@ export default function WidgetManager({
     setLaunching(true);
     setError("");
     try {
-      const { invoke } = await import("@tauri-apps/api/core");
-      await invoke("launch_widget_app");
+      await launchWidgetApp();
       await refresh();
     } catch (reason) {
       if (mounted.current) setError(String(reason));
