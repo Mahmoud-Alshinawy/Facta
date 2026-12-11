@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { plannerQuit } from "@/lib/sync/quitBarrier";
 import {
+  shouldHandleRestartRequest,
   shouldShowUpdateBar,
   updateBarText,
   type UpdateStatus,
@@ -19,6 +20,7 @@ export default function UpdateBar() {
   );
   const [error, setError] = useState("");
   const restarting = useRef(false);
+  const statusRef = useRef<UpdateStatus | null>(null);
 
   const refresh = useCallback(async () => {
     const [{ invoke }, { getCurrentWindow }] = await Promise.all([
@@ -29,6 +31,7 @@ export default function UpdateBar() {
       invoke<UpdateStatus>("update_status"),
       getCurrentWindow().isVisible(),
     ]);
+    statusRef.current = next;
     setStatus(next);
     setVisible(shown && document.visibilityState === "visible");
   }, []);
@@ -71,7 +74,13 @@ export default function UpdateBar() {
       const subscriptions = await Promise.all([
         listen("update-ready", update),
         listen("update-installing", update),
-        listen("update-restart-requested", () => void restart()),
+        // A Flatpak is updated by the system: the request does nothing.
+        listen("update-restart-requested", () => {
+          void (async () => {
+            if (!statusRef.current) await refresh().catch(() => {});
+            if (shouldHandleRestartRequest(statusRef.current)) void restart();
+          })();
+        }),
         getCurrentWindow().onFocusChanged(update),
       ]);
       if (active) unlisten.push(...subscriptions);

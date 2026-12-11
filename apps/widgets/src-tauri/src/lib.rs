@@ -2,6 +2,8 @@ mod single_instance;
 #[path = "../../../desktop/src-tauri/src/update_handshake.rs"]
 #[allow(dead_code)] // Shared with Facta, which uses other parts.
 mod update_handshake;
+#[path = "../../../desktop/src-tauri/src/packaging.rs"]
+mod packaging;
 mod updater;
 #[cfg(test)]
 mod runtime_safety_tests;
@@ -929,7 +931,12 @@ pub fn run() {
                 .build(app)?;
             
             log(&format!("Tray icon created (T+{}ms)", t0.elapsed().as_millis()));
-            updater::start(app.handle());
+            // A Flatpak is updated by the system's software store.
+            if packaging::running_in_flatpak() {
+                log("updater: updates come from the system's software store; in-app updates are off");
+            } else {
+                updater::start(app.handle());
+            }
             
             
             // Keeper window to keep app alive in background

@@ -1,5 +1,7 @@
 //! Download signed updates in the background; install only after Restart.
 //! Check failures are logged without interrupting startup.
+//! A managed copy (a Flatpak) is updated by the system's software store, so
+//! the in-app updater stays off there and reports the state "managed".
 
 use crate::update_handshake as handshake;
 use semver::Version;
@@ -29,10 +31,54 @@ struct Inner {
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateStatus {
-    /// "idle" | "ready" | "installing"
+    /// "idle" | "ready" | "installing" | "managed" (updated by the system's
+    /// software store; the in-app updater is off)
     state: &'static str,
     version: Option<String>,
     current: String,
+}
+
+/// Whether this copy is updated by the system instead of by Facta.
+fn managed() -> bool {
+    crate::packaging::running_in_flatpak()
+}
+
+/// The state shown to the page. "managed" wins over everything else.
+fn state_name(managed: bool, installing: bool, ready: bool) -> &'static str {
+    if managed {
+        "managed"
+    } else if installing {
+        "installing"
+    } else if ready {
+        "ready"
+    } else {
+        "idle"
+    }
+}
+
+/// What Settings → "Check for updates" does.
+#[derive(Debug, PartialEq)]
+enum CheckAction {
+    /// Managed copy: answer with the status, no request to the update server.
+    Skip,
+    Check,
+}
+
+fn check_action(managed: bool) -> CheckAction {
+    if managed {
+        CheckAction::Skip
+    } else {
+        CheckAction::Check
+    }
+}
+
+/// Prepare and install refuse to run in a managed copy.
+fn refuse_if_managed(managed: bool) -> Result<(), String> {
+    if managed {
+        Err("Updates for this copy of Facta come from your system's software store.".into())
+    } else {
+        Ok(())
+    }
 }
 
 fn status(app: &AppHandle) -> UpdateStatus {
@@ -41,13 +87,7 @@ fn status(app: &AppHandle) -> UpdateStatus {
     let inner = state.inner.lock().unwrap_or_else(|e| e.into_inner());
     let version = inner.ready.as_ref().map(|(u, _)| u.version.clone());
     UpdateStatus {
-        state: if inner.installing {
-            "installing"
-        } else if version.is_some() {
-            "ready"
-        } else {
-            "idle"
-        },
+        state: state_name(managed(), inner.installing, version.is_some()),
         version,
         current,
     }
@@ -58,7 +98,14 @@ fn log(message: &str) {
 }
 
 /// Start-up housekeeping and the background check loop.
+/// In a managed copy nothing starts, so no update is ever downloaded:
+/// `ready` stays None, `is_ready` stays false and the tray never shows
+/// "Restart to update".
 pub fn start(app: &AppHandle) {
+    if managed() {
+        log("updates come from the system's software store; in-app updates are off");
+        return;
+    }
     // Facta never removes update-approved.json: the widgets may not have acted
     // on it yet (closed at Restart, or a slow download), and only they know
     // when it is satisfied. A satisfied approval is ignored by both apps.
@@ -122,7 +169,9 @@ pub fn update_status(app: AppHandle) -> UpdateStatus {
 /// Settings → "Check for updates".
 #[tauri::command]
 pub async fn check_for_updates(app: AppHandle) -> Result<UpdateStatus, String> {
-    check_and_download(&app).await?;
+    if check_action(managed()) == CheckAction::Check {
+        check_and_download(&app).await?;
+    }
     Ok(status(&app))
 }
 
@@ -130,6 +179,7 @@ pub async fn check_for_updates(app: AppHandle) -> Result<UpdateStatus, String> {
 /// Saving after the wait preserves edits made while the widgets update.
 #[tauri::command]
 pub async fn prepare_update(app: AppHandle) -> Result<(), String> {
+    refuse_if_managed(managed())?;
     let state = app.state::<UpdaterState>();
     let version = {
         let mut inner = state.inner.lock().map_err(|_| "updater lock failed")?;
@@ -157,6 +207,7 @@ pub async fn prepare_update(app: AppHandle) -> Result<(), String> {
 /// the installer starts the new version.
 #[tauri::command]
 pub async fn install_update(app: AppHandle) -> Result<(), String> {
+    refuse_if_managed(managed())?;
     let state = app.state::<UpdaterState>();
     let ready = {
         let mut inner = state.inner.lock().map_err(|_| "updater lock failed")?;
@@ -235,4 +286,41 @@ pub fn is_ready(app: &AppHandle) -> bool {
     let state = app.state::<UpdaterState>();
     let inner = state.inner.lock().unwrap_or_else(|e| e.into_inner());
     inner.ready.is_some() && !inner.installing
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{check_action, refuse_if_managed, state_name, CheckAction, UpdateStatus};
+
+    #[test]
+    fn managed_state_wins_over_everything() {
+        assert_eq!(state_name(true, false, false), "managed");
+        assert_eq!(state_name(true, true, true), "managed");
+        assert_eq!(state_name(false, true, true), "installing");
+        assert_eq!(state_name(false, false, true), "ready");
+        assert_eq!(state_name(false, false, false), "idle");
+    }
+
+    #[test]
+    fn managed_status_reaches_the_page_as_managed() {
+        let status = UpdateStatus {
+            state: state_name(true, false, false),
+            version: None,
+            current: "1.0.0".into(),
+        };
+        let json = serde_json::to_string(&status).unwrap();
+        assert!(json.contains(r#""state":"managed""#), "{json}");
+    }
+
+    #[test]
+    fn managed_copy_skips_the_update_check() {
+        assert_eq!(check_action(true), CheckAction::Skip);
+        assert_eq!(check_action(false), CheckAction::Check);
+    }
+
+    #[test]
+    fn managed_copy_refuses_prepare_and_install() {
+        assert!(refuse_if_managed(true).is_err());
+        assert!(refuse_if_managed(false).is_ok());
+    }
 }

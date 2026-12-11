@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { UpdateStatus } from "@/lib/updates";
+import { aboutUpdatesView, type UpdateStatus } from "@/lib/updates";
 
 const isDesktop = () =>
   typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -10,6 +10,7 @@ export default function AboutSettings() {
   const [checking, setChecking] = useState(false);
   const [message, setMessage] = useState("");
   const desktop = isDesktop();
+  const updates = aboutUpdatesView(status);
 
   useEffect(() => {
     if (!desktop) return;
@@ -32,11 +33,13 @@ export default function AboutSettings() {
       const { invoke } = await import("@tauri-apps/api/core");
       const next = await invoke<UpdateStatus>("check_for_updates");
       setStatus(next);
-      setMessage(
-        next.state === "idle"
-          ? "Facta is up to date."
-          : `Version ${next.version} is ready. Restart to install it.`,
-      );
+      // Managed: the note below already says where updates come from.
+      if (next.state !== "managed")
+        setMessage(
+          next.state === "idle"
+            ? "Facta is up to date."
+            : `Version ${next.version} is ready. Restart to install it.`,
+        );
     } catch {
       setMessage("Could not check for updates. Check your connection and try again.");
     } finally {
@@ -53,18 +56,18 @@ export default function AboutSettings() {
             {status ? `Version ${status.current}` : desktop ? "Version …" : "Web preview"}
           </span>
         </div>
-        <button
-          type="button"
-          className="b b-sec"
-          disabled={!desktop || checking}
-          onClick={() => void check()}
-        >
-          {checking ? "Checking…" : "Check for updates"}
-        </button>
+        {updates.showCheck && (
+          <button
+            type="button"
+            className="b b-sec"
+            disabled={!desktop || checking}
+            onClick={() => void check()}
+          >
+            {checking ? "Checking…" : "Check for updates"}
+          </button>
+        )}
       </div>
-      <p className="text-sm text-subtle">
-        Facta checks for updates in the background and asks before installing.
-      </p>
+      <p className="text-sm text-subtle">{updates.note}</p>
       {message && <p role="status">{message}</p>}
     </section>
   );

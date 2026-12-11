@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { shouldShowUpdateBar, updateBarText, type UpdateStatus } from "./updates";
+import {
+  aboutUpdatesView,
+  MANAGED_UPDATES_TEXT,
+  shouldHandleRestartRequest,
+  shouldShowUpdateBar,
+  updateBarText,
+  type UpdateStatus,
+} from "./updates";
 
 const ready: UpdateStatus = { state: "ready", version: "1.0.1", current: "1.0.0" };
 
@@ -26,5 +33,29 @@ describe("update bar", () => {
     expect(updateBarText(ready, "idle")).toBe("Update ready, restart to install");
     expect(updateBarText(ready, "widgets")).toBe("Updating the widgets…");
     expect(updateBarText(ready, "installing")).toBe("Installing the update…");
+  });
+});
+
+const managed: UpdateStatus = { state: "managed", version: null, current: "1.0.0" };
+
+describe("updates managed by the system", () => {
+  it("never shows the update bar", () => {
+    expect(shouldShowUpdateBar(managed, null, true)).toBe(false);
+    expect(shouldShowUpdateBar({ ...managed, version: "1.0.1" }, null, true)).toBe(false);
+  });
+
+  it("ignores the tray's restart request", () => {
+    expect(shouldHandleRestartRequest(managed)).toBe(false);
+    expect(shouldHandleRestartRequest(ready)).toBe(true);
+    expect(shouldHandleRestartRequest(null)).toBe(true);
+  });
+
+  it("hides Check for updates in About and names the software store", () => {
+    expect(aboutUpdatesView(managed)).toEqual({ showCheck: false, note: MANAGED_UPDATES_TEXT });
+    expect(aboutUpdatesView(ready).showCheck).toBe(true);
+    expect(aboutUpdatesView(null).showCheck).toBe(true);
+    expect(aboutUpdatesView(ready).note).toBe(
+      "Facta checks for updates in the background and asks before installing.",
+    );
   });
 });
