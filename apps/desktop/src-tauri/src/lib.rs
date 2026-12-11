@@ -6,6 +6,10 @@ mod startup_windows;
 #[allow(dead_code)] // Shared with the widgets crate, which uses other parts.
 mod update_handshake;
 mod updater;
+mod packaging;
+mod widget_launch;
+#[cfg(not(windows))]
+mod widget_probe;
 
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
@@ -192,6 +196,13 @@ fn export_data_for_widgets(
     Ok(())
 }
 
+/// Settings shows the startup switch only where it works (Windows for now;
+/// Linux and macOS come with the start-on-login slice).
+#[tauri::command]
+fn start_with_login_supported() -> bool {
+    cfg!(windows)
+}
+
 #[tauri::command]
 fn get_start_with_windows(app: tauri::AppHandle) -> Result<bool, String> {
     #[cfg(windows)]
@@ -217,7 +228,6 @@ fn set_start_with_windows(app: tauri::AppHandle, enabled: bool) -> Result<bool, 
 
 #[tauri::command]
 async fn widget_app_running() -> Result<bool, String> {
-    // Check if already running (platform-specific)
     #[cfg(target_os = "windows")]
     {
         const CREATE_NO_WINDOW: u32 = 0x08000000;
@@ -232,31 +242,14 @@ async fn widget_app_running() -> Result<bool, String> {
         if !output.status.success() { return Err("Failed to check running processes".to_string()); }
         return Ok(stdout.to_ascii_lowercase().contains("facta-widgets.exe"));
     }
-    
-    #[cfg(target_os = "macos")]
-    {
-        let output = tokio::process::Command::new("pgrep")
-            .arg("-f")
-            .arg("Facta Widgets")
-            .output()
-            .await
-            .map_err(|e| format!("Failed to check running processes: {}", e))?;
-        return Ok(output.status.success());
-    }
-    
-    #[cfg(target_os = "linux")]
-    {
-        let output = tokio::process::Command::new("pgrep")
-            .arg("-f")
-            .arg("facta-widgets")
-            .output()
-            .await
-            .map_err(|e| format!("Failed to check running processes: {}", e))?;
-        return Ok(output.status.success());
-    }
 
-    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
-    Ok(false)
+    // Linux and macOS: the widgets hold a lock while they run.
+    #[cfg(not(target_os = "windows"))]
+    {
+        let Some(dir) = update_handshake::shared_dir() else { return Ok(false) };
+        widget_probe::lock_held(&dir.join(widget_probe::LOCK_FILE))
+            .map_err(|e| format!("Failed to check whether the widgets run: {e}"))
+    }
 }
 
 static WIDGET_LAUNCH_PENDING: AtomicBool = AtomicBool::new(false);
@@ -336,26 +329,36 @@ async fn launch_widget_app_now() -> Result<(), String> {
     };
     
     #[cfg(target_os = "macos")]
-    let possible_paths = vec![
-        std::path::PathBuf::from("/Applications/Facta Widgets.app/Contents/MacOS/Facta Widgets"),
-        dirs::home_dir().unwrap_or_default()
-            .join("Applications")
-            .join("Facta Widgets.app")
-            .join("Contents")
-            .join("MacOS")
-            .join("Facta Widgets"),
-    ];
-    
+    {
+        let exe = std::env::current_exe().ok();
+        let home = dirs::home_dir();
+        for bundle in widget_launch::macos_bundles(exe.as_deref(), home.as_deref()) {
+            if bundle.is_dir() {
+                // -g: start in the background; the widgets never take focus.
+                let status = tokio::process::Command::new("open")
+                    .arg("-g")
+                    .arg("-a")
+                    .arg(&bundle)
+                    .status()
+                    .await
+                    .map_err(|e| format!("Found widget app at {:?} but failed to launch: {}", bundle, e))?;
+                return if status.success() {
+                    Ok(())
+                } else {
+                    Err(format!("Found widget app at {:?} but failed to launch: {}", bundle, status))
+                };
+            }
+        }
+    }
+
     #[cfg(target_os = "linux")]
-    let possible_paths = vec![
-        dirs::home_dir().unwrap_or_default()
-            .join(".local")
-            .join("bin")
-            .join("facta-widgets"),
-        std::path::PathBuf::from("/usr/bin/facta-widgets"),
-        std::path::PathBuf::from("/usr/local/bin/facta-widgets"),
-    ];
-    
+    let possible_paths = {
+        let exe_dir = std::env::current_exe().ok().and_then(|exe| exe.parent().map(|dir| dir.to_path_buf()));
+        let home = dirs::home_dir();
+        widget_launch::linux_candidates(packaging::running_in_flatpak(), exe_dir.as_deref(), home.as_deref())
+    };
+
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     for path in possible_paths {
         if path.exists() {
             match std::process::Command::new(&path).spawn() {
@@ -547,7 +550,8 @@ pub fn run() {
             launch_widget_app,
             widget_app_running,
             get_start_with_windows,
-            set_start_with_windows
+            set_start_with_windows,
+            start_with_login_supported
         ]);
 
     builder = builder.setup(|app| {

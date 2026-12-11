@@ -24,6 +24,29 @@ pub(super) fn decide_guard<T, E>(
     }
 }
 
+pub(super) const ACQUIRE_ATTEMPTS: u32 = 5;
+pub(super) const ACQUIRE_RETRY: std::time::Duration = std::time::Duration::from_millis(200);
+
+/// Facta checks whether the widgets run by briefly taking their lock (Linux,
+/// macOS), and an old copy may still be exiting after an update. Neither may
+/// make a starting widgets app quit as a duplicate, so retry before giving up.
+pub(super) fn acquire_with_retry<T, E>(
+    attempts: u32,
+    delay: std::time::Duration,
+    mut acquire: impl FnMut() -> Result<Option<T>, E>,
+) -> Result<Option<T>, E> {
+    let attempts = attempts.max(1);
+    for attempt in 1..=attempts {
+        if let Some(guard) = acquire()? {
+            return Ok(Some(guard));
+        }
+        if attempt < attempts {
+            std::thread::sleep(delay);
+        }
+    }
+    Ok(None)
+}
+
 #[cfg(windows)]
 pub(super) struct InstanceGuard(HANDLE);
 
@@ -120,6 +143,62 @@ mod tests {
             super::decide_guard::<(), &str>(Ok(None), |_| {}),
             super::GuardDecision::Duplicate
         ));
+    }
+
+    #[test]
+    fn retry_returns_the_first_guard_and_stops_after_the_last_attempt() {
+        let delay = std::time::Duration::ZERO;
+        let mut calls = 0;
+        let result = super::acquire_with_retry::<_, ()>(5, delay, || {
+            calls += 1;
+            Ok((calls == 3).then_some(calls))
+        });
+        assert_eq!((result, calls), (Ok(Some(3)), 3));
+
+        let mut calls = 0;
+        let result = super::acquire_with_retry::<(), ()>(5, delay, || {
+            calls += 1;
+            Ok(None)
+        });
+        assert_eq!((result, calls), (Ok(None), 5));
+
+        let mut calls = 0;
+        let result = super::acquire_with_retry::<(), _>(5, delay, || {
+            calls += 1;
+            Err("guard unavailable")
+        });
+        assert_eq!((result, calls), (Err("guard unavailable"), 1));
+    }
+
+    #[test]
+    fn a_brief_holder_does_not_make_a_starting_instance_a_duplicate() {
+        let _isolation = INSTANCE_TESTS
+            .lock()
+            .expect("single-instance test isolation lock poisoned");
+        let name = format!("Local\\FactaWidgets-retry-test-{}", std::process::id());
+        // Stands in for Facta's running check, or an old copy still exiting.
+        // The guard is created and dropped on its own thread (a Windows
+        // HANDLE is not Send).
+        let (held_tx, held_rx) = std::sync::mpsc::channel();
+        let holder_name = name.clone();
+        let release = std::thread::spawn(move || {
+            let holder = acquire(&holder_name)
+                .expect("holder should not fail")
+                .expect("holder should own the name");
+            held_tx.send(()).expect("test thread signal");
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            drop(holder);
+        });
+        held_rx.recv().expect("holder never took the name");
+        assert!(acquire(&name).expect("probe should not fail").is_none(), "holder must block a single attempt");
+        let started = super::acquire_with_retry(
+            super::ACQUIRE_ATTEMPTS,
+            super::ACQUIRE_RETRY,
+            || acquire(&name),
+        )
+        .expect("retry should not fail");
+        release.join().expect("holder thread failed");
+        assert!(started.is_some(), "the starting instance gave up while the holder was brief");
     }
 
     #[test]

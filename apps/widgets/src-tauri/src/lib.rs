@@ -848,9 +848,17 @@ pub fn run() {
     configure_linux_webview();
     // Keep the mutex handle (Windows) or file lock (Linux/macOS) until exit.
     #[cfg(windows)]
-    let instance = single_instance::acquire("Local\\app.facta.widgets.single-instance");
+    let try_acquire = || single_instance::acquire("Local\\app.facta.widgets.single-instance");
+    // Facta probes this file by name (widget_probe.rs in the desktop crate).
     #[cfg(not(windows))]
-    let instance = single_instance::acquire(&state_path().join("widget-instance.lock"));
+    let lock_path = state_path().join("widget-instance.lock");
+    #[cfg(not(windows))]
+    let try_acquire = || single_instance::acquire(&lock_path);
+    let instance = single_instance::acquire_with_retry(
+        single_instance::ACQUIRE_ATTEMPTS,
+        single_instance::ACQUIRE_RETRY,
+        try_acquire,
+    );
     let _instance_guard = match single_instance::decide_guard(
         instance,
         |error| log(&format!("Could not create single-instance guard; continuing without it: {error}")),
