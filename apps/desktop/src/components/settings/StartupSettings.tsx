@@ -1,9 +1,11 @@
 import { useEffect, useState } from "react";
+import { canUseStartupSetting, startupView } from "@/lib/startupSettings";
 
 const isDesktop = () =>
   typeof window !== "undefined" && !!(window as any).__TAURI_INTERNALS__;
 
 export default function StartupSettings() {
+  const [supported, setSupported] = useState<boolean | null>(null);
   const [enabled, setEnabled] = useState<boolean | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -12,20 +14,31 @@ export default function StartupSettings() {
   useEffect(() => {
     if (!desktop) return;
     let active = true;
-    void import("@tauri-apps/api/core")
-      .then(({ invoke }) => invoke<boolean>("get_start_with_windows"))
-      .then((value) => {
+    void (async () => {
+      const { invoke } = await import("@tauri-apps/api/core");
+      let isSupported = false;
+      try {
+        isSupported = await invoke<boolean>("start_with_login_supported");
+      } catch {
+        isSupported = false;
+      }
+      if (!active) return;
+      setSupported(isSupported);
+      if (!canUseStartupSetting({ desktop, supported: isSupported })) return;
+      try {
+        const value = await invoke<boolean>("get_start_with_windows");
         if (active) setEnabled(value);
-      })
-      .catch(() => {
+      } catch {
         if (active) setError("Could not read Windows startup settings.");
-      });
+      }
+    })();
     return () => {
       active = false;
     };
   }, [desktop]);
 
   async function change(next: boolean) {
+    if (!canUseStartupSetting({ desktop, supported })) return;
     setBusy(true);
     setEnabled(next);
     setError("");
@@ -50,14 +63,13 @@ export default function StartupSettings() {
     }
   }
 
+  const view = startupView({ desktop, supported, enabled, busy });
+
   return (
-    <section
-      className="settings-card settings-stack"
-      aria-label="Windows startup"
-    >
+    <section className="settings-card settings-stack" aria-label="Startup">
       <div className="flex items-center justify-between gap-4">
         <div>
-          <strong id="startup-label">Start Facta when Windows starts</strong>
+          <strong id="startup-label">Start Facta when you sign in</strong>
           <span className="block text-sm text-subtle">
             Also starts your widgets when available.
           </span>
@@ -68,13 +80,13 @@ export default function StartupSettings() {
           role="switch"
           aria-labelledby="startup-label"
           aria-checked={enabled ?? false}
-          disabled={!desktop || enabled === null || busy}
+          disabled={view.switchDisabled}
           onClick={() => void change(!enabled)}
         >
           <span className="knob" />
         </button>
       </div>
-      {!desktop && <p>Available in the Windows app.</p>}
+      {view.note && <p>{view.note}</p>}
       {error && (
         <p className="settings-error" role="alert">
           {error}
